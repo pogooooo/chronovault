@@ -1,0 +1,129 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── CSS Variables ─────────────────────────────────────── */
+:root {
+  --font-orbitron: 'Orbitron', sans-serif;
+  --font-sans: 'Noto Sans KR', sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+
+  --bg-void:  #091413;
+  --bg-panel: rgba(40, 90, 72, 0.35);
+  --accent:   #408A71;
+  --light:    #B0E4CC;
+  --border:   rgba(64, 138, 113, 0.25);
+}
+
+/* ── Base ──────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg-void);
+  color: #B0E4CC;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+  word-break: keep-all;
+}
+
+/* ── Scrollbar ─────────────────────────────────────────── */
+::-webkit-scrollbar { width: 3px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(64,138,113,0.3); border-radius: 99px; }
+
+/* ── Typography helpers ────────────────────────────────── */
+.font-display { font-family: var(--font-orbitron); }
+.font-mono    { font-family: var(--font-mono); }
+.font-sans    { font-family: var(--font-sans); }
+
+/* gradient text */
+.text-gradient {
+  background: linear-gradient(135deg, #B0E4CC 0%, #408A71 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+/* ── Dot-grid background ───────────────────────────────── */
+.bg-app {
+  background-color: #091413;
+  background-image: radial-gradient(rgba(176,228,204,0.04) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+.bg-app-glow::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 50%; transform: translateX(-50%);
+  width: 900px; height: 500px;
+  background: radial-gradient(ellipse at center top, rgba(64,138,113,0.08) 0%, transparent 65%);
+  pointer-events: none;
+}
+
+/* ── Glass panels ──────────────────────────────────────── */
+.glass {
+  background: rgba(40, 90, 72, 0.3);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(64, 138, 113, 0.2);
+}
+.glass-light {
+  background: rgba(40, 90, 72, 0.5);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(176, 228, 204, 0.15);
+}
+
+/* ── Shimmer (loading skeleton) ────────────────────────── */
+@keyframes shimmer {
+  0%   { background-position: -200% 0; }
+  100% { background-position:  200% 0; }
+}
+.shimmer {
+  background: linear-gradient(90deg, #0d1f1a 25%, #1a3a2a 50%, #0d1f1a 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.8s ease-in-out infinite;
+}
+
+/* ── Animations ────────────────────────────────────────── */
+@keyframes countdownTick {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.7; }
+}
+@keyframes glowPulse {
+  0%, 100% { box-shadow: 0 0 12px rgba(64,138,113,0.2), 0 0 24px rgba(64,138,113,0.06); }
+  50%       { box-shadow: 0 0 20px rgba(64,138,113,0.4), 0 0 40px rgba(64,138,113,0.12); }
+}
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  15%, 55%  { transform: translateX(-6px) rotate(-0.5deg); }
+  35%, 75%  { transform: translateX( 6px) rotate( 0.5deg); }
+}
+@keyframes borderPulse {
+  0%, 100% { border-color: rgba(64,138,113,0.2); }
+  50%       { border-color: rgba(64,138,113,0.5); }
+}
+
+.animate-countdown-tick { animation: countdownTick 1s ease-in-out infinite; }
+.animate-glow-pulse     { animation: glowPulse 2.5s ease-in-out infinite; }
+.animate-shake          { animation: shake 0.5s ease-in-out; }
+.border-pulse           { animation: borderPulse 2.5s ease-in-out infinite; }
+
+/* ── Input base ────────────────────────────────────────── */
+.cv-input {
+  width: 100%;
+  background: rgba(9, 20, 19, 0.6);
+  border: 1px solid rgba(64, 138, 113, 0.25);
+  border-radius: 8px;
+  padding: 10px 14px;
+  color: #B0E4CC;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  transition: border-color 0.2s, box-shadow 0.2s;
+  outline: none;
+}
+.cv-input::placeholder { color: rgba(176, 228, 204, 0.25); }
+.cv-input:focus {
+  border-color: rgba(64, 138, 113, 0.6);
+  box-shadow: 0 0 0 3px rgba(64, 138, 113, 0.08);
+}
