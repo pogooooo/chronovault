@@ -2,16 +2,19 @@ import { useState, type FormEvent } from 'react';
 import {
   CalendarDays,
   ArrowRight,
-  ImagePlus,
+  Paperclip,
+  Users,
   KeyRound,
   LockKeyhole,
-  Trash2,
+  X,
   UserRound,
   Wallet,
 } from 'lucide-react';
 import { getAddress, ZeroAddress } from 'ethers';
-import { epoch, checkTime, type Letter, makePayload } from '../lib/shared';
+import { epoch, checkTime, type Letter, makePayload, members, shorten } from '../lib/shared';
 import { checkPassword } from '../lib/box';
+import { prepareFile, fileTypes, validateLimits, size } from '../lib/attachments';
+import Attachments from './Attachments';
 
 export const day = (n: number) =>
   new Date(n * 1000).toLocaleString('ko-KR', {
@@ -26,61 +29,71 @@ export const day = (n: number) =>
 const dateInput = (n: number) =>
   new Date(n * 1000 - new Date(n * 1000).getTimezoneOffset() * 60000).toISOString().slice(0, 19);
 
-async function photo(file: File) {
-  if (file.size > 1048576 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type))
-    throw Error('1 MB 이하의 JPG, PNG, WebP 파일만 담을 수 있어요.');
-  const data = await new Promise<string>((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result));
-    r.onerror = () => reject(Error('사진을 읽지 못했어요.'));
-    r.readAsDataURL(file);
-  });
-  makePayload({ title: '사진', body: '', image: data });
-  const img = new Image();
-  img.src = data;
-  await img.decode().catch(() => {
-    throw Error('올바른 사진 파일인지 확인해 주세요.');
-  });
-  if (img.naturalWidth * img.naturalHeight > 20000000)
-    throw Error('사진 해상도를 2천만 화소 이하로 줄여 주세요.');
-  // Re-encode a still frame so file metadata, including GPS tags, is not carried into the capsule.
-  const canvas = document.createElement('canvas');
-  const scale = Math.min(1, 1920 / Math.max(img.naturalWidth, img.naturalHeight));
-  canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-  canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-  canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height);
-  const url = canvas.toDataURL('image/webp', 0.86);
-  if (url.length > 1398130) throw Error('변환한 사진이 너무 커요. 해상도를 조금 줄여 주세요.');
-  return url;
-}
 type Props = {
   user: string;
   live: boolean;
   busy: boolean;
   run: (work: () => Promise<void>) => Promise<void>;
-  send: (letter: Letter, to: string, time: number, pass: string) => Promise<void>;
+  send: (
+    letter: Letter,
+    to: string,
+    time: number,
+    pass: string,
+    guests?: string[],
+    email?: string,
+  ) => Promise<void>;
   close: () => void;
   clear: () => void;
   dirty: () => void;
 };
-const titles = ['편지와 사진', '받는 사람', '개봉 시각', '봉인 전 확인'];
+const titles = ['편지와 첨부 파일', '받는 사람', '개봉 시각', '봉인 전 확인'];
 export default function Compose({ user, live, busy, run, send, close, clear, dirty }: Props) {
   const [step, setStep] = useState(0);
   const [letter, setLetter] = useState<Letter>({ title: '', body: '' });
   const [to, setTo] = useState(user);
   const [personal, setPersonal] = useState(true);
+  const [group, setGroup] = useState(false);
+  const [guests, setGuests] = useState<string[]>([]);
+  const [entry, setEntry] = useState('');
+  const [email, setEmail] = useState('');
+  const [drag, setDrag] = useState(false);
   const [time, setTime] = useState(() => dateInput(epoch() + 86400));
   const [shortDemo, setShortDemo] = useState(false);
   const [pass, setPass] = useState(''),
     [repeat, setRepeat] = useState('');
   const unlockAt = Math.floor(new Date(time).getTime() / 1000);
-  const recipient = personal ? user : to;
+  const recipient = personal || group ? user : to;
+  function addGuest() {
+    clear();
+    void run(async () => {
+      const list = members(user, [...guests, entry.trim()]);
+      setGuests(list);
+      setEntry('');
+      dirty();
+    });
+  }
+  function attach(files: File[]) {
+    if (!files.length || busy) return;
+    void run(async () => {
+      const next = [...(letter.files ?? [])];
+      validateLimits([...next.map((f) => size(f.data)), ...files.map((f) => f.size)]);
+      for (const file of files) next.push(await prepareFile(file));
+      validateLimits(next.map((f) => size(f.data)));
+      dirty();
+      setLetter((l) => ({ ...l, files: next }));
+    });
+  }
   function next(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
     void run(async () => {
       makePayload(letter);
       if (step === 1) {
+        if (group) {
+          const list = members(user, entry.trim() ? [...guests, entry.trim()] : guests);
+          setGuests(list);
+          setEntry('');
+        }
         let address;
         try {
           address = getAddress(recipient);
@@ -98,7 +111,14 @@ export default function Compose({ user, live, busy, run, send, close, clear, dir
         checkPassword(pass);
         if (pass !== repeat) throw Error('두 비밀번호가 일치하지 않아요.');
       }
-      await send(letter, recipient, intended, pass);
+      await send(
+        letter,
+        recipient,
+        intended,
+        pass,
+        group ? guests : undefined,
+        live ? email.trim() : undefined,
+      );
     });
   }
   return (
@@ -138,35 +158,40 @@ export default function Compose({ user, live, busy, run, send, close, clear, dir
                 }}
               />
             </label>
-            {letter.image ? (
-              <div className="file-row">
-                <img className="preview" alt="첨부 사진" src={letter.image} />
-                <button type="button" onClick={() => setLetter({ ...letter, image: undefined })}>
-                  <Trash2 size={16} />
-                  사진 삭제
-                </button>
-              </div>
-            ) : (
-              <label className="attach">
-                <ImagePlus size={19} />
-                사진 한 장 첨부 <small>JPG, PNG, WebP · 1 MB 이하</small>
-                <input
-                  type="file"
-                  aria-label="사진 첨부"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = '';
-                    if (f)
-                      void run(async () => {
-                        const image = await photo(f);
-                        dirty();
-                        setLetter((l) => ({ ...l, image }));
-                      });
-                  }}
-                />
-              </label>
-            )}
+            <Attachments
+              files={letter.files}
+              remove={(index) => {
+                clear();
+                setLetter((l) => ({ ...l, files: l.files?.filter((_, i) => i !== index) }));
+              }}
+            />
+            <label
+              className={'attach' + (drag ? ' dragging' : '')}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDrag(true);
+              }}
+              onDragLeave={() => setDrag(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDrag(false);
+                attach(Array.from(e.dataTransfer.files));
+              }}
+            >
+              <Paperclip size={17} /> 파일 첨부 <small>사진 · 영상 · 오디오 · PDF</small>
+              <input
+                type="file"
+                multiple
+                aria-label="파일 첨부"
+                accept={Object.keys(fileTypes).join(',')}
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  e.target.value = '';
+                  attach(files);
+                }}
+              />
+            </label>
+            <p className="file-hint">파일당 10 MB · 최대 8개 · 합계 20 MB</p>
             <p className="hint">
               {live
                 ? '테스트 편지만 사용하세요. 봉인 시 키는 서버와 Lit을 거칩니다.'
@@ -179,9 +204,10 @@ export default function Compose({ user, live, busy, run, send, close, clear, dir
             <div className="choices">
               <button
                 type="button"
-                aria-pressed={personal}
+                aria-pressed={personal && !group}
                 onClick={() => {
                   clear();
+                  setGroup(false);
                   setPersonal(true);
                 }}
               >
@@ -190,9 +216,10 @@ export default function Compose({ user, live, busy, run, send, close, clear, dir
               </button>
               <button
                 type="button"
-                aria-pressed={!personal}
+                aria-pressed={!personal && !group}
                 onClick={() => {
                   clear();
+                  setGroup(false);
                   setPersonal(false);
                   if (to === user) setTo('');
                 }}
@@ -200,8 +227,69 @@ export default function Compose({ user, live, busy, run, send, close, clear, dir
                 <Wallet size={17} />
                 다른 지갑
               </button>
+              <button
+                type="button"
+                aria-pressed={group}
+                onClick={() => {
+                  clear();
+                  setGroup(true);
+                }}
+              >
+                <Users size={16} />
+                함께 열기
+              </button>
             </div>
-            {personal ? (
+            {group ? (
+              <div className="guests">
+                <label htmlFor="guest">
+                  함께 열 지갑 <span className="counter">{guests.length} / 10</span>
+                </label>
+                <div className="guest-input">
+                  <input
+                    id="guest"
+                    placeholder="0x…"
+                    spellCheck={false}
+                    value={entry}
+                    maxLength={42}
+                    onChange={(e) => setEntry(e.target.value.trim())}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addGuest();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={addGuest}
+                    disabled={!entry.trim()}
+                  >
+                    추가
+                  </button>
+                </div>
+                <div className="reader">
+                  <span>나 · 작성자</span>
+                  <code>{shorten(user)}</code>
+                </div>
+                {guests.map((a, i) => (
+                  <div key={a} className="reader">
+                    <span>공유 {i + 1}</span>
+                    <code title={a}>{shorten(a)}</code>
+                    <button
+                      type="button"
+                      aria-label={'공유 ' + (i + 1) + ' 삭제'}
+                      onClick={() => {
+                        clear();
+                        setGuests(guests.filter((g) => g !== a));
+                      }}
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : personal ? (
               <div className="summary">
                 <small>{live ? '연결된 지갑' : '내 체험 지갑'}</small>
                 <p className="address">{user}</p>
@@ -219,11 +307,15 @@ export default function Compose({ user, live, busy, run, send, close, clear, dir
               </label>
             )}
             <p className="hint">
-              {live
-                ? '허용 목록에 등록된 수신 지갑만 열 수 있어요. 봉인 후 주소를 바꿀 수 없습니다.'
-                : personal
-                  ? '정한 시각이 지나면 비밀번호로 편지를 열 수 있어요.'
-                  : '체험 모드에서는 전송을 시뮬레이션해요. 외부 지갑에 전달되지 않으며 내 보관함에서도 열 수 없어요.'}
+              {group
+                ? live
+                  ? '작성자와 등록한 지갑이 각자 열 수 있어요. 등록한 주소는 체인에 공개되며 봉인 후 바꿀 수 없어요.'
+                  : '작성자는 비밀번호로 열 수 있어요. 체험 모드에서는 다른 지갑으로 전송되지 않아요.'
+                : live
+                  ? '허용 목록에 등록된 수신 지갑만 열 수 있어요. 봉인 후 주소를 바꿀 수 없습니다.'
+                  : personal
+                    ? '정한 시각이 지나면 비밀번호로 편지를 열 수 있어요.'
+                    : '체험 모드에서는 전송을 시뮬레이션해요. 외부 지갑에 전달되지 않으며 내 보관함에서도 열 수 없어요.'}
             </p>
           </>
         )}
@@ -241,21 +333,49 @@ export default function Compose({ user, live, busy, run, send, close, clear, dir
                 }}
               />
             </label>
-            <div className="choices">
-              {(live ? [600, 86400, 604800] : [30, 600, 86400, 604800]).map((v, i) => (
-                <button
-                  key={v}
-                  type="button"
-                  onClick={() => {
-                    clear();
-                    setShortDemo(v === 30);
-                    setTime(dateInput(epoch() + v));
-                  }}
-                >
-                  {(live ? ['10분', '하루', '일주일'] : ['30초', '10분', '하루', '일주일'])[i]} 뒤
-                </button>
-              ))}
+            <div className="choices times">
+              {(
+                [
+                  [30, '30초'],
+                  [300, '5분'],
+                  [600, '10분'],
+                  [3600, '1시간'],
+                  [86400, '하루'],
+                  [604800, '일주일'],
+                  [2592000, '30일'],
+                  [31536000, '1년'],
+                ] as const
+              ).map(([v, label]) =>
+                live && v === 30 ? null : (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => {
+                      clear();
+                      setShortDemo(v === 30);
+                      setTime(dateInput(epoch() + v));
+                    }}
+                  >
+                    {label} 뒤
+                  </button>
+                ),
+              )}
             </div>
+            {live && (
+              <label>
+                개봉 시각 알림 이메일 <span className="counter">선택</span>
+                <input
+                  type="email"
+                  maxLength={254}
+                  value={email}
+                  placeholder="등록한 이메일 주소"
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+                <span className="hint">
+                  서버에 등록한 작성자 주소만 사용할 수 있어요. 봉인 후 지갑 서명으로 알림을 예약합니다.
+                </span>
+              </label>
+            )}
             <p className="hint">
               {live
                 ? '거래 처리 시간을 고려해 최신 블록보다 최소 2분 뒤로 설정해 주세요.'
@@ -268,11 +388,24 @@ export default function Compose({ user, live, busy, run, send, close, clear, dir
             <div className="summary">
               <h3>{letter.title}</h3>
               <p className="paper">{letter.body}</p>
-              {letter.image && <img className="preview" src={letter.image} alt="첨부 사진" />}
+              <Attachments files={letter.files} />
               <div className="line">
                 <Wallet size={15} />
-                <span className="address">{recipient === user ? '나에게 보내기' : recipient}</span>
+                <span className="address">
+                  {group
+                    ? '나와 지갑 ' + guests.length + '곳이 함께 열기'
+                    : recipient === user
+                      ? '나에게 보내기'
+                      : recipient}
+                </span>
               </div>
+              {group &&
+                guests.map((g) => (
+                  <p className="address" key={g}>
+                    {g}
+                  </p>
+                ))}
+              {live && email.trim() && <p className="hint">알림 받을 주소　{email.trim()}</p>}
               <div className="line">
                 <CalendarDays size={15} />
                 {shortDemo ? '봉인한 순간부터 30초 뒤' : day(unlockAt)}

@@ -21,7 +21,10 @@ import {
   sealBinding,
   checkTime,
   type Challenge,
+  members,
 } from './shared';
+import { MAX_BOX } from './attachments';
+import { enqueue } from './reminders';
 import { actionSource } from '../lit/action.cjs';
 
 export const json = (o: unknown, status = 200) =>
@@ -38,7 +41,7 @@ export function permitted(user: string) {
     .split(',')
     .some((x) => x.trim().toLowerCase() === user.toLowerCase());
 }
-type Operation = 'seal' | 'open';
+type Operation = 'seal' | 'open' | 'notify';
 type Intent = { id: string; binding: string; user: string; op: Operation };
 type Proof = Intent & Challenge & { signature: string };
 type SealInput = Proof & {
@@ -46,6 +49,7 @@ type SealInput = Proof & {
   key: string;
   box: { iv: string; data: string };
   recipient: string;
+  shared?: string[];
   unlockAt: number;
 };
 const pending = new Map<string, Intent & { when: number }>();
@@ -72,7 +76,7 @@ export function challenge(input: Intent): Challenge {
     !isAddress(contractAddress) ||
     !isId(id) ||
     !isId(binding) ||
-    !['open', 'seal'].includes(op) ||
+    !['open', 'seal', 'notify'].includes(op) ||
     typeof user !== 'string' ||
     !isAddress(user) ||
     !permitted(user)
@@ -177,8 +181,32 @@ export async function runLit(op: 'seal' | 'open', b: Proof, secret: unknown) {
   if (result.has_error || !result.response) throw Error('Lit rejected');
   return typeof result.response === 'string' ? JSON.parse(result.response) : result.response;
 }
+// Verify a small detached proof before buffering a large, encrypted attachment.
+let inflight = 0;
+export async function upload(req: Request) {
+  const header = req.headers.get('x-chronovault-proof');
+  if (!header) return seal(await bodyOf(req, 2100000));
+  if (header.length > 1800 || req.headers.get('origin') !== origin() || inflight >= 2)
+    throw Error('Request refused');
+  const { op, nonce, when, user, signature, id, binding } = JSON.parse(header);
+  const proof = { op, nonce, when, user, signature, id, binding };
+  const verified = authenticate(proof, 'seal');
+  inflight++;
+  try {
+    const body = await bodyOf(req, MAX_BOX + 8192);
+    return await pin({ ...body, ...proof }, verified);
+  } finally {
+    inflight--;
+  }
+}
 export async function seal(b: SealInput) {
-  const user = authenticate(b, 'seal');
+  return pin(b, authenticate(b, 'seal'));
+}
+async function pin(b: SealInput, user: string) {
+  const shared = b.shared === undefined ? undefined : members(user, b.shared);
+  if (shared && (b.recipient !== user || shared.some((a) => !permitted(a))))
+    throw Error('Shared addresses');
+
   if (
     typeof b.salt !== 'string' ||
     typeof b.key !== 'string' ||
@@ -198,17 +226,17 @@ export async function seal(b: SealInput) {
     b.recipient === ZeroAddress ||
     !permitted(b.recipient) ||
     Buffer.from(b.key, 'base64').toString('base64') !== b.key ||
-    b.box.data.length > 2000000 ||
+    b.box.data.length > MAX_BOX ||
     Buffer.from(b.box.data, 'base64').toString('base64') !== b.box.data
   )
     throw Error('Invalid seal');
   const box = { iv: b.box.iv, data: b.box.data };
-  if (sealBinding(box, b.key, b.recipient, b.unlockAt) !== b.binding || !process.env.PINATA_JWT)
+  if (sealBinding(box, b.key, b.recipient, b.unlockAt, shared) !== b.binding || !process.env.PINATA_JWT)
     throw Error('Cannot seal');
   const { wrapped } = await runLit('seal', b, b.key);
   if (!wrapped || JSON.stringify(wrapped).includes(b.key) || JSON.stringify(wrapped).length > 32000)
     throw Error('Missing key envelope');
-  const data = JSON.stringify({ v: 1, id: b.id, box, wrapped });
+  const data = JSON.stringify({ v: 1, id: b.id, box, wrapped, shared });
   const form = new FormData();
   form.append('network', 'public');
   form.append('file', new Blob([data], { type: 'application/octet-stream' }), 'capsule.bin');
@@ -224,6 +252,38 @@ export async function seal(b: SealInput) {
   if (!validCid(cid)) throw Error('Expected CIDv1');
   return { cid, digest: digestText(data) };
 }
+export async function checkAuthor(id: string, user: string, unlockAt: number, due: boolean) {
+  if (
+    !permitted(user) ||
+    !isId(id) ||
+    !Number.isSafeInteger(unlockAt) ||
+    !process.env.SEPOLIA_RPC_URL?.startsWith('https://')
+  )
+    return false;
+  const rpc = new FetchRequest(process.env.SEPOLIA_RPC_URL);
+  rpc.timeout = 12000;
+  const provider = new JsonRpcProvider(rpc);
+  try {
+    if ((await provider.getNetwork()).chainId !== BigInt(network)) return false;
+    const contract = new Contract(contractAddress, abi, provider);
+    const c = await contract.capsules(id);
+    if (c.author !== user || Number(c.unlockAt) !== unlockAt) return false;
+    return !due || Number((await provider.getBlock('latest'))?.timestamp) >= unlockAt;
+  } finally {
+    provider.destroy();
+  }
+}
+export async function notifyAuthor(b: Proof & { unlockAt: number; mailHash: string }) {
+  const user = authenticate(b, 'notify');
+  if (
+    !isId(b.mailHash) ||
+    digestText(JSON.stringify([b.mailHash, b.unlockAt])) !== b.binding ||
+    !(await checkAuthor(b.id, user, b.unlockAt, false))
+  )
+    throw Error('Invalid authorization');
+  return enqueue(b.id, user, b.unlockAt, b.mailHash);
+}
+
 export async function open(b: Proof) {
   const user = authenticate(b, 'open');
   if (!process.env.SEPOLIA_RPC_URL?.startsWith('https://')) throw Error('Missing RPC');
@@ -237,7 +297,7 @@ export async function open(b: Proof) {
     if (
       c.digest !== b.binding ||
       !c.openedAt ||
-      getAddress(c.recipient) !== user ||
+      !(await contract.openedBy(b.id, user)) ||
       !(await contract.canUnlock(b.id, user))
     )
       throw Error('Access');
@@ -250,7 +310,7 @@ export async function open(b: Proof) {
       signal: AbortSignal.timeout(20000),
     });
     if (!res.ok || !res.body) throw Error('No content');
-    const data = await limited(res.body, 2200000);
+    const data = await limited(res.body, MAX_BOX + 50000);
     if (digestText(data) !== b.binding) throw Error('Digest');
     const payload = JSON.parse(data);
     if (
@@ -261,10 +321,13 @@ export async function open(b: Proof) {
       typeof payload.box?.iv !== 'string' ||
       !/^[A-Za-z0-9+/]{16}$/.test(payload.box.iv) ||
       typeof payload.box?.data !== 'string' ||
-      payload.box.data.length > 2000000 ||
+      payload.box.data.length > MAX_BOX ||
       !/^[A-Za-z0-9+/]{16,}={0,2}$/.test(payload.box.data)
     )
       throw Error('Mismatched id');
+    const shared = await contract.readers(b.id);
+    if (!Array.isArray(shared) || JSON.stringify(shared) !== JSON.stringify(payload.shared ?? []))
+      throw Error('Reader list mismatch');
     const result = await runLit('open', b, payload.wrapped);
     if (typeof result?.key !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(result.key))
       throw Error('No key');

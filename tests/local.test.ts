@@ -104,3 +104,48 @@ test('a full storage quota does not hide an already decrypted letter', async (t)
   assert.deepEqual(await localReceive(id, pass), note);
   await assert.rejects(localSend(note, me, epoch() + 10, pass), { name: 'QuotaExceededError' });
 });
+
+test('shared reader list is authenticated and cannot be dropped or rewritten', async (t) => {
+  const rows = fresh();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const id = await localSend(note, me, epoch() + 30, pass, [friend]);
+  const slot = 'chronovault-v2:' + id;
+  const data = JSON.parse(rows.get(slot)!);
+  t.mock.timers.tick(31000);
+  assert.deepEqual(await localReceive(id, pass), note);
+  for (const shared of [undefined, ['0x0000000000000000000000000000000000000071']]) {
+    rows.set(slot, JSON.stringify({ ...data, shared }));
+    await assert.rejects(localReceive(id, pass), /손상/);
+  }
+});
+test('v2 single-photo records remain readable', async (t) => {
+  const rows = fresh();
+  const { lockLocal } = await import('../lib/box');
+  const { unique } = await import('../lib/shared');
+  const id = unique(),
+    unlockAt = epoch() - 1;
+  const previous = {
+    ...note,
+    image:
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4////fwAJ+wP9KobjigAAAABJRU5ErkJggg==',
+  };
+  const stored = await lockLocal(
+    JSON.stringify(['ChronoVault', 2, id, me, me, unlockAt]),
+    previous,
+    pass,
+  );
+  rows.set(
+    'chronovault-v2:' + id,
+    JSON.stringify({
+      v: 2,
+      id,
+      author: me,
+      recipient: me,
+      created: unlockAt - 10,
+      openedAt: 0,
+      unlockAt,
+      ...stored,
+    }),
+  );
+  assert.deepEqual(await localReceive(id, pass), previous);
+});

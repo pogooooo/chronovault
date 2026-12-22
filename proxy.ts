@@ -9,6 +9,7 @@ export function proxy(req: NextRequest) {
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
     "img-src 'self' data: blob:",
+    'media-src blob:',
     "connect-src 'self'" + (dev ? ' ws://127.0.0.1:* ws://localhost:*' : ''),
     "form-action 'none'",
     "base-uri 'none'",

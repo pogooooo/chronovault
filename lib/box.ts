@@ -1,7 +1,7 @@
-import { decodeBase64, encodeBase64 } from 'ethers';
+import { encode as encodeBase64, decode } from './attachments';
 import { type Box, type Letter, makePayload } from './shared';
 
-const bytes = (s: string) => new Uint8Array(decodeBase64(s));
+const bytes = (s: string) => decode(s);
 const utf = (s: string) => new TextEncoder().encode(s);
 const random = (size: number) => crypto.getRandomValues(new Uint8Array(size));
 

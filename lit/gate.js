@@ -41,6 +41,7 @@ async function main({ op, id, signature, when, binding, secret, nonce }) {
     return { wrapped: await Lit.Actions.Encrypt({ pkpId: PKP, message }) };
   }
   const api = new utils.Interface([
+    'function openedBy(bytes32,address) view returns(uint64)',
     'function canUnlock(bytes32,address) view returns(bool)',
     'function capsules(bytes32) view returns(address author,address recipient,uint64 unlockAt,uint64 openedAt,bytes32 digest,string cid)',
   ]);
@@ -51,12 +52,8 @@ async function main({ op, id, signature, when, binding, secret, nonce }) {
   const [allowed] = await read('canUnlock', [id, user]);
   if (allowed !== true) throw Error('Locked');
   const c = await read('capsules', [id]);
-  if (
-    c.digest !== binding ||
-    String(c.openedAt) === '0' ||
-    c.recipient.toLowerCase() !== user.toLowerCase()
-  )
-    throw Error('Unconfirmed');
+  const [openedBy] = await read('openedBy', [id, user]);
+  if (c.digest !== binding || String(openedBy) === '0') throw Error('Unconfirmed');
   const result = JSON.parse(await Lit.Actions.Decrypt({ pkpId: PKP, ciphertext: secret }));
   if (
     result.v !== 1 ||

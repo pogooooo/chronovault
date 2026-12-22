@@ -22,8 +22,18 @@ import {
   HardDrive,
   KeyRound,
 } from 'lucide-react';
-import { contractAddress, epoch, shorten, type Item, type Letter } from '../lib/shared';
-import { connect, wallet, inbox, send, receive, type Session } from '../lib/client';
+import Attachments from './Attachments';
+import { mayRead, contractAddress, epoch, shorten, type Item, type Letter } from '../lib/shared';
+import {
+  connect,
+  wallet,
+  inbox,
+  send,
+  receive,
+  balance,
+  requestReminder,
+  type Session,
+} from '../lib/client';
 import { localItems, localReceive, localSend, me, resetDemo } from '../lib/demo';
 import { Brand, Stamp, Postmark } from './Art';
 import Compose, { day } from './Compose';
@@ -50,7 +60,7 @@ function delay(s: number) {
 }
 function message(e: unknown) {
   if (e instanceof DOMException && e.name === 'QuotaExceededError')
-    return '브라우저 저장 공간이 부족해요. 사진 크기를 줄여 주세요.';
+    return '브라우저 저장 공간이 부족해요. 첨부 크기를 줄여 주세요.';
   if (e instanceof DOMException && e.name === 'SecurityError')
     return '이 브라우저는 로컬 저장이 차단되어 있어요.';
   if (e instanceof Error && /[가-힣]/.test(e.message) && e.message.length < 120) return e.message;
@@ -60,7 +70,7 @@ function message(e: unknown) {
 type View = 'new' | 'detail' | 'settings' | 'guide' | 'reset' | '';
 const titleOf = (i: Item) => i.label || '비공개 편지 · ' + i.id.slice(-5).toUpperCase();
 function stateOf(i: Item, user: string, now: number) {
-  return i.damaged ? 0 : i.recipient !== user ? 4 : i.unlockAt > now ? 2 : i.openedAt ? 3 : 1;
+  return i.damaged ? 0 : !mayRead(i, user) ? 4 : i.unlockAt > now ? 2 : i.openedAt ? 3 : 1;
 }
 function stampOf(i: Item) {
   return i.art ?? parseInt(i.id.slice(-2), 16) % 4;
@@ -113,11 +123,28 @@ function Details({ item, user }: { item: Item; user: string }) {
         <dt>보낸 지갑</dt>
         <dd title={item.author}>{item.author === user ? '나' : shorten(item.author)}</dd>
       </div>
-      {item.recipient !== user && (
+      {item.shared?.length ? (
         <div>
-          <dt>받는 지갑</dt>
-          <dd title={item.recipient}>{shorten(item.recipient)}</dd>
+          <dt>공동 열람</dt>
+          <dd>
+            <details>
+              <summary>작성자와 지갑 {item.shared.length}곳</summary>
+              {item.shared.map((a) => (
+                <p className="address" key={a}>
+                  {a}
+                  {a === user ? ' (나)' : ''}
+                </p>
+              ))}
+            </details>
+          </dd>
         </div>
+      ) : (
+        item.recipient !== user && (
+          <div>
+            <dt>받는 지갑</dt>
+            <dd title={item.recipient}>{shorten(item.recipient)}</dd>
+          </div>
+        )
       )}
       <div>
         <dt>개봉 시각</dt>
@@ -128,6 +155,9 @@ function Details({ item, user }: { item: Item; user: string }) {
 }
 export default function Vault() {
   const [session, setSession] = useState<Session>();
+  const [funds, setFunds] = useState('');
+  const [receipt, setReceipt] = useState<{ id: string; hash: string; unlockAt: number; mail: string }>();
+  const [retry, setRetry] = useState('');
   const [items, setItems] = useState<Item[]>([]);
   const [remaining, setRemaining] = useState(0);
   const [now, setNow] = useState(0);
@@ -198,6 +228,7 @@ export default function Vault() {
   async function refresh() {
     if (session) {
       const page = await inbox(session);
+      setFunds(await balance(session));
       setItems(page.items);
       setRemaining(page.remaining);
     } else setItems(localItems());
@@ -250,11 +281,30 @@ export default function Vault() {
       setStatus('');
     }
   }
-  async function seal(letter: Letter, to: string, time: number, password: string) {
-    if (session) await send(session, letter, to, time, setStatus);
-    else {
+  async function seal(
+    letter: Letter,
+    to: string,
+    time: number,
+    password: string,
+    guests?: string[],
+    email?: string,
+  ) {
+    if (session) {
+      const result = await send(session, letter, to, time, setStatus, guests);
+      setReceipt({ ...result, unlockAt: time, mail: email ? '서명 대기' : '' });
+      setRetry('');
+      if (email) {
+        setStatus('봉인 완료 · 알림 예약 서명을 확인하세요.');
+        try {
+          await requestReminder(session, result.id, time, email);
+          setReceipt({ ...result, unlockAt: time, mail: '예약 완료' });
+        } catch {
+          setReceipt({ ...result, unlockAt: time, mail: '예약 실패' });
+        }
+      }
+    } else {
       setStatus('편지를 암호화하고 있어요…');
-      await localSend(letter, to, time, password);
+      await localSend(letter, to, time, password, guests);
     }
     shut();
     setTab(0);
@@ -269,10 +319,9 @@ export default function Vault() {
       setPass('');
       setRead(letter);
       if (session) {
-        const row = await session.vault.capsules(i.id);
-        setItems((old) =>
-          old.map((c) => (c.id === i.id ? { ...c, openedAt: Number(row.openedAt) } : c)),
-        );
+        const opened = await session.vault.openedBy(i.id, session.user);
+        setFunds(await balance(session));
+        setItems((old) => old.map((c) => (c.id === i.id ? { ...c, openedAt: Number(opened) } : c)));
       } else await refresh();
     });
   }
@@ -366,6 +415,72 @@ export default function Vault() {
             <div className="toast" role="status">
               <ShieldCheck size={18} />
               {notice}
+            </div>
+          )}
+          {session && (
+            <div className="funds">
+              <span>Sepolia · {funds} ETH</span>
+              <a
+                target="_blank"
+                href="https://ethereum.org/en/developers/docs/networks/#sepolia"
+                rel="noreferrer"
+              >
+                테스트 ETH 받기 ↗
+              </a>
+            </div>
+          )}
+          {session && receipt && (
+            <div className="receipt" role="status">
+              <div className="funds">
+                <a
+                  href={'https://sepolia.etherscan.io/tx/' + receipt.hash}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  봉인 거래 확인 ↗
+                </a>
+                {receipt.mail && <span>이메일 알림 {receipt.mail}</span>}
+                <button
+                  aria-label="거래 확인 닫기"
+                  disabled={busy}
+                  onClick={() => {
+                    setReceipt(undefined);
+                    setRetry('');
+                  }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              {receipt.mail === '예약 실패' && now < receipt.unlockAt && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void run(async () => {
+                      await requestReminder(session, receipt.id, receipt.unlockAt, retry);
+                      setReceipt({ ...receipt, mail: '예약 완료' });
+                      setRetry('');
+                    });
+                  }}
+                >
+                  <p>
+                    편지는 이미 봉인되었습니다. 등록 주소와 서버 설정을 확인한 뒤 알림만 다시 예약하세요.
+                  </p>
+                  <div className="guest-input">
+                    <input
+                      aria-label="알림 이메일 다시 입력"
+                      type="email"
+                      maxLength={254}
+                      required
+                      value={retry}
+                      onChange={(e) => setRetry(e.target.value)}
+                      placeholder="등록한 이메일 주소"
+                    />
+                    <button className="secondary" type="submit" disabled={busy}>
+                      재시도
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
           )}
           {!view && feedback}
@@ -497,6 +612,7 @@ export default function Vault() {
               <div className="letter">
                 <p className="paper">{read.body}</p>
                 {read.image && <img src={read.image} alt="편지에 담긴 사진" />}
+                <Attachments files={read.files} reading />
                 <button className="secondary wide" onClick={close}>
                   보관함으로
                 </button>
@@ -506,7 +622,7 @@ export default function Vault() {
             ) : (
               <>
                 <Details item={current} user={user} />
-                {current.recipient !== user ? (
+                {!mayRead(current, user) ? (
                   <p>
                     {live
                       ? '지정된 수신 지갑만 열 수 있어요.'
@@ -572,7 +688,7 @@ export default function Vault() {
               <>
                 <p>
                   {contractAddress
-                    ? 'MetaMask에서 Sepolia를 선택하세요. 등록된 테스트 지갑만 사용할 수 있어요.'
+                    ? 'MetaMask에서 Sepolia 전환을 요청할 수 있어요. 등록된 테스트 지갑만 사용할 수 있어요.'
                     : '현재는 로컬 체험 모드예요. 실제 지갑을 연결하려면 Sepolia 계약 주소와 중계 서버 설정이 필요해요.'}
                 </p>
                 <button
@@ -582,6 +698,7 @@ export default function Vault() {
                     run(async () => {
                       const s = await connect();
                       const next = await inbox(s);
+                      setFunds(await balance(s));
                       setSession(s);
                       setItems(next.items);
                       setRemaining(next.remaining);
@@ -614,7 +731,7 @@ export default function Vault() {
                 className="primary"
                 onClick={() =>
                   run(async () => {
-                    resetDemo();
+                    await resetDemo();
                     await refresh();
                     setTab(0);
                     shut();
@@ -633,10 +750,10 @@ export default function Vault() {
             <div className="guide">
               <h3>
                 <BookOpen />
-                편지와 사진 담기
+                편지와 파일 담기
               </h3>
               <p>
-                새 캡슐을 만들고 제목과 편지 또는 사진을 담으세요. 제목도 함께 암호화되어 보관함에는 짧은
+                새 캡슐을 만들고 제목과 편지 또는 파일을 담으세요. 제목도 함께 암호화되어 보관함에는 짧은
                 식별자만 보여요.
               </p>
               <h3>
@@ -645,7 +762,7 @@ export default function Vault() {
               </h3>
               <p>
                 {live
-                  ? '허용된 지갑 주소와 개봉 시각을 정하고 서명과 봉인 거래를 승인하세요.'
+                  ? '받는 지갑만 열 수 있는 편지와 작성자도 함께 열 수 있는 편지 중 선택하세요. 알림을 원하면 서버에 등록한 이메일을 입력하고 봉인 뒤 추가 서명을 승인하세요.'
                   : '‘나에게 보내기’를 고르고 ‘30초 뒤’로 설정하면 금방 열어 볼 수 있어요. 캡슐마다 정한 비밀번호는 복구할 수 없어요.'}
               </p>
               <h3>

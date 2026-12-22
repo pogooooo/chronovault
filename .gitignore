@@ -17,3 +17,10 @@ coverage/
 체험.html
 
 action.preview.js
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.bundle
+*.ppt
+*.pptx

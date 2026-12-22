@@ -1,11 +1,41 @@
-import { type Item, type Letter, type Box, epoch, unique, checkTime, isId } from './shared';
+import { type Item, type Letter, type Box, epoch, unique, checkTime, isId, members } from './shared';
+import { MAX_BOX } from './attachments';
 import { getAddress, ZeroAddress } from 'ethers';
 import { lockLocal, unlockLocal } from './box';
 
 const prefix = 'chronovault-v2:';
 export const me = '0x0000000000000000000000000000000000000042';
 const friend = '0x0000000000000000000000000000000000000069';
-type Local = Item & { box: Box; salt: string; created: number; v: 2 };
+type Local = Item & { box: Box; salt: string; created: number; v: 2; large?: boolean };
+
+// The local index never contains filenames or previews. Only ciphertext goes into IndexedDB.
+async function blobs(op: 'put' | 'read' | 'delete' | 'clear', id = '', data = ''): Promise<string> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open('chronovault-files-v2', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('ciphertext');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(Error('다른 보관함 창을 닫고 다시 시도하세요.'));
+  });
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      const tx = db.transaction('ciphertext', op === 'read' ? 'readonly' : 'readwrite');
+      const store = tx.objectStore('ciphertext');
+      const request =
+        op === 'put'
+          ? store.add(data, id)
+          : op === 'read'
+            ? store.get(id)
+            : op === 'clear'
+              ? store.clear()
+              : store.delete(id);
+      tx.oncomplete = () => resolve(request.result);
+      tx.onabort = () => reject(tx.error || Error('첨부 파일 저장에 실패했습니다.'));
+    });
+  } finally {
+    db.close();
+  }
+}
 const seeds = [
   [
     '오늘의 나에게',
@@ -52,7 +82,15 @@ function ids() {
 }
 // Include immutable display metadata in the authenticated associated data.
 function context(i: Item) {
-  return JSON.stringify(['ChronoVault', 2, i.id, i.author, i.recipient, i.unlockAt]);
+  return JSON.stringify([
+    'ChronoVault',
+    2,
+    i.id,
+    i.author,
+    i.recipient,
+    i.unlockAt,
+    ...(i.shared ? [i.shared] : []),
+  ]);
 }
 function stored(id: string): Local {
   const raw = localStorage.getItem(prefix + id);
@@ -75,6 +113,12 @@ function stored(id: string): Local {
     c.box.data.length > 2100000
   )
     throw Error('손상된 캡슐이에요.');
+  if (c.shared !== undefined) {
+    if (c.recipient !== me) throw Error('손상된 공유 목록입니다.');
+    c.shared = members(me, c.shared);
+  }
+  if (c.large !== undefined && (c.large !== true || c.box.data !== ''))
+    throw Error('손상된 저장 형식입니다.');
   return c;
 }
 export function localItems(): Item[] {
@@ -82,8 +126,8 @@ export function localItems(): Item[] {
     .filter(isId)
     .map((id) => {
       try {
-        const { author, recipient, created, unlockAt } = stored(id);
-        return { id, author, recipient, created, unlockAt, openedAt: opened(id) };
+        const { author, recipient, created, unlockAt, shared } = stored(id);
+        return { id, author, recipient, created, unlockAt, shared, openedAt: opened(id) };
       } catch {
         return { id, author: me, recipient: me, created: 0, unlockAt: 0, openedAt: 0, damaged: true };
       }
@@ -91,19 +135,42 @@ export function localItems(): Item[] {
     .sort((a, b) => b.created - a.created);
   return [...rows, ...samples()];
 }
-export async function localSend(l: Letter, to: string, time: number, password: string) {
+export async function localSend(
+  l: Letter,
+  to: string,
+  time: number,
+  password: string,
+  guests?: string[],
+) {
   const created = epoch();
   checkTime(time, created, false);
   const recipient = getAddress(to);
   if (recipient === ZeroAddress) throw Error('수신 주소를 확인해 주세요.');
-  const item = { id: unique(), author: me, recipient, unlockAt: time, openedAt: 0, created };
+  const shared = guests === undefined ? undefined : members(me, guests);
+  if (shared && recipient !== me) throw Error('공동 열람에는 작성자가 포함됩니다.');
+  const item = { id: unique(), author: me, recipient, shared, unlockAt: time, openedAt: 0, created };
   const payload = await lockLocal(context(item), l, password);
   checkTime(time, epoch(), false);
-  localStorage.setItem(prefix + item.id, JSON.stringify({ ...item, v: 2, ...payload }));
+  const large = payload.box.data.length > 500000;
+  if (large) {
+    if (payload.box.data.length > MAX_BOX) throw Error('파일 용량을 줄여주세요.');
+    await blobs('put', item.id, payload.box.data);
+    payload.box.data = '';
+  }
+  try {
+    localStorage.setItem(
+      prefix + item.id,
+      JSON.stringify({ ...item, v: 2, ...payload, large: large || undefined }),
+    );
+  } catch (error) {
+    if (large) await blobs('delete', item.id);
+    throw error;
+  }
   return item.id;
 }
 export function resetDemo() {
   for (const id of ids()) localStorage.removeItem(prefix + id);
+  if (typeof indexedDB !== 'undefined') return blobs('clear');
 }
 export async function localReceive(id: string, password = ''): Promise<Letter> {
   const example = samples().find((x) => x.id === id);
@@ -115,7 +182,13 @@ export async function localReceive(id: string, password = ''): Promise<Letter> {
     letter = { title, body };
   } else {
     try {
-      letter = await unlockLocal(context(item), item as Local, password);
+      const record = item as Local;
+      if (record.large) {
+        const data = await blobs('read', id);
+        if (typeof data !== 'string' || !data.length || data.length > MAX_BOX) throw Error('Data');
+        record.box.data = data;
+      }
+      letter = await unlockLocal(context(item), record, password);
     } catch {
       throw Error('비밀번호가 다르거나 캡슐이 손상됐어요.');
     }

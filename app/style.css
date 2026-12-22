@@ -1121,3 +1121,153 @@ dialog .scene + h2 {
     animation: none !important;
   }
 }
+
+.attach.dragging {
+  border-color: var(--accent);
+  background: #382b25;
+}
+.attachment,
+.reader,
+.guest-input,
+.funds {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.attachment {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.attachment > span {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  line-height: 1.45;
+}
+.attachment b {
+  font-weight: 520;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.attachment small,
+.reader span,
+.file-hint,
+.receipt p {
+  color: var(--muted);
+  font-size: 13px;
+}
+.attachment .preview {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+}
+.attachment button,
+.reader button,
+.receipt button {
+  width: 36px;
+  height: 36px;
+  color: var(--accent);
+}
+.attachment.reading {
+  flex-wrap: wrap;
+  margin: 10px 0;
+}
+.letter .attachment.reading .preview {
+  width: 100%;
+  height: auto;
+  object-fit: contain;
+  max-width: 100%;
+  margin-bottom: 2px;
+}
+.attachment video,
+.attachment audio {
+  display: block;
+  width: 100%;
+  max-height: 40vh;
+}
+.attachment a,
+.funds a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent);
+  font-size: 14px;
+  text-decoration: none;
+  padding: 6px 0;
+}
+.attachment a:hover,
+.funds a:hover {
+  text-decoration: underline;
+}
+.attach {
+  margin-bottom: 0;
+}
+.file-hint {
+  margin: 6px 0 14px;
+  text-align: center;
+}
+.guests label {
+  margin-bottom: 6px;
+}
+.guest-input input {
+  margin: 0;
+  flex: 1;
+}
+.guest-input button.secondary {
+  min-width: 70px;
+  font-size: 14px;
+}
+.guest-input {
+  margin-bottom: 14px;
+}
+.reader {
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  min-height: 44px;
+}
+.reader code {
+  margin-left: auto;
+}
+.details dd details {
+  text-align: right;
+  max-width: 280px;
+}
+.details dd summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.choices.times {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+label span.hint {
+  display: block;
+  margin: 8px 0;
+  font-size: 13px;
+}
+.funds {
+  justify-content: space-between;
+  font-size: 14px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.receipt {
+  border: 1px solid var(--line);
+  padding: 3px 14px;
+  margin: 14px 0;
+}
+@media (max-width: 450px) {
+  .choices button {
+    flex-direction: column;
+    gap: 4px;
+    min-height: 61px;
+  }
+  .times.choices button {
+    min-height: 41px;
+    font-size: 12.5px;
+  }
+  .choices.times {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

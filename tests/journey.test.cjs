@@ -31,8 +31,8 @@ test('end-to-end relay with a local contract and simulated Lit, PKP and IPFS tra
   const route = require('../app/api/vault/[op]/route.ts');
   const cid = 'bafy' + 'y'.repeat(48);
   const note = { title: '배달 시험', body: '첫눈이 오면 읽어 줘.' };
-  const salt = shared.unique(),
-    id = shared.identifier(sender.address, salt);
+  const salt = shared.unique();
+  let id = shared.identifier(sender.address, salt);
   const { box, key } = await lock(id, note);
   const at = shared.epoch() + 360;
   let file,
@@ -73,6 +73,14 @@ test('end-to-end relay with a local contract and simulated Lit, PKP and IPFS tra
   };
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(init.redirect, 'error');
+    if (url.startsWith('/api/vault/')) {
+      const op = url.split('/').pop();
+      const req = new Request(process.env.APP_ORIGIN + url, {
+        ...init,
+        headers: { ...init.headers, origin: process.env.APP_ORIGIN },
+      });
+      return route.POST(req, { params: Promise.resolve({ op }) });
+    }
     if (url === 'https://uploads.pinata.cloud/v3/files') {
       file = await init.body.get('file').text();
       return Response.json({ data: { cid } });
@@ -94,10 +102,28 @@ test('end-to-end relay with a local contract and simulated Lit, PKP and IPFS tra
     return Response.json({ has_error: false, response: JSON.stringify(await run(js_params)) });
   });
   async function post(op, body) {
+    const { op: operation, nonce, when, user, id: slot, binding: digest, signature, ...payload } = body;
+    const separate = op === 'seal';
     const req = new Request(process.env.APP_ORIGIN + '/api/vault/' + op, {
       method: 'POST',
-      body: JSON.stringify(body),
-      headers: { origin: process.env.APP_ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify(separate ? payload : body),
+      headers: {
+        ...(separate
+          ? {
+              'x-chronovault-proof': JSON.stringify({
+                op: operation,
+                nonce,
+                when,
+                user,
+                id: slot,
+                binding: digest,
+                signature,
+              }),
+            }
+          : {}),
+        origin: process.env.APP_ORIGIN,
+        'content-type': 'application/json',
+      },
     });
     return route.POST(req, { params: Promise.resolve({ op }) });
   }
@@ -152,4 +178,122 @@ test('end-to-end relay with a local contract and simulated Lit, PKP and IPFS tra
   assert.equal((await post('open', token)).status, 403);
   assert.equal((await post('open', await proof())).status, 200);
   assert.equal(decrypted, 2);
+
+  // Exercise real API handlers and Lit checks again for a shared capsule.
+  const guest = await provider.getSigner(2);
+  const groupSalt = shared.unique(),
+    deadline = at + 480;
+  id = shared.identifier(sender.address, groupSalt);
+  const locked = await lock(id, note);
+  const list = [recipient.address, guest.address];
+  const target = shared.sealBinding(locked.box, locked.key, sender.address, deadline, list);
+  const groupBody = async (sharedWith) => ({
+    ...(await sign(sender, 'seal', target)),
+    ...locked,
+    salt: groupSalt,
+    recipient: sender.address,
+    unlockAt: deadline,
+    shared: sharedWith,
+  });
+  assert.equal((await post('seal', await groupBody(list))).status, 403);
+  process.env.ALLOWED_WALLETS += ',' + guest.address;
+  assert.equal((await post('seal', await groupBody(list.slice(0, 1)))).status, 403);
+  const groupResponse = await post('seal', await groupBody(list));
+  assert.equal(groupResponse.status, 200);
+  const group = await groupResponse.json();
+  await (await vault.createSharedCapsule(groupSalt, list, deadline, group.digest, cid)).wait();
+  assert.equal(await server.checkAuthor(id, guest.address, deadline, false), false);
+  assert.equal(await server.checkAuthor(id, sender.address, deadline, false), true);
+  const fs = require('node:fs');
+  fs.mkdirSync('artifacts', { recursive: true });
+  const db = require('node:path').resolve('artifacts', shared.unique() + '.sqlite');
+  t.after(() => {
+    if (fs.existsSync(db)) fs.unlinkSync(db);
+  });
+  const mail = 'author@example.org';
+  Object.assign(process.env, {
+    EMAIL_FROM: 'sender@example.org',
+    RESEND_API_KEY: 'mock',
+    REMINDER_DB: db,
+    REMINDER_RECIPIENTS: JSON.stringify({ [sender.address.toLowerCase()]: mail }),
+  });
+  const mailHash = shared.digestText(mail),
+    reminder = shared.digestText(JSON.stringify([mailHash, deadline]));
+  const job = async (who) => ({
+    ...(await sign(who, 'notify', reminder)),
+    unlockAt: deadline,
+    mailHash,
+  });
+  assert.equal((await post('notify', await job(guest))).status, 403);
+  assert.equal(
+    (
+      await post('notify', {
+        ...(await job(sender)),
+        mailHash: shared.digestText('foreign@example.net'),
+      })
+    ).status,
+    403,
+  );
+  const first = await job(sender);
+  assert.equal((await post('notify', first)).status, 200);
+  assert.equal((await post('notify', first)).status, 403);
+  assert(!fs.readFileSync(db).includes(mail));
+  await chain.request({ method: 'evm_setNextBlockTimestamp', params: [deadline] });
+  await chain.request({ method: 'evm_mine' });
+  t.mock.method(Date, 'now', () => 1000 * (deadline + 5));
+  const tryOpen = async (who) => post('open', await sign(who, 'open', group.digest));
+  for (const who of [guest, sender, recipient]) {
+    assert.equal((await tryOpen(who)).status, 403);
+    await (await vault.connect(who).revealCapsule(id)).wait();
+    const response = await tryOpen(who);
+    assert.equal(response.status, 200);
+    const clear = await response.json();
+    assert.deepEqual(await unlock(id, JSON.parse(clear.data).box, clear.key), note);
+  }
+  assert.equal(decrypted, 5);
+
+  // The local provider carries real transactions. Only network identification,
+  // injected-wallet UI and transport to the external services are simulated.
+  const client = require('../lib/client.ts');
+  let network = '0x1',
+    changed = false;
+  global.window = {
+    ethereum: {
+      request: async (raw) => {
+        if (raw.method === 'eth_chainId') return network;
+        if (raw.method === 'wallet_switchEthereumChain') {
+          assert.equal(raw.params[0].chainId, '0xaa36a7');
+          changed = true;
+          throw Object.assign(Error('Unknown chain'), { code: 4902 });
+        }
+        if (raw.method === 'wallet_addEthereumChain') {
+          network = raw.params[0].chainId;
+          return null;
+        }
+        if (raw.method === 'eth_requestAccounts' || raw.method === 'eth_accounts')
+          return [sender.address];
+        return chain.request(raw);
+      },
+    },
+  };
+  global.location = { origin: process.env.APP_ORIGIN };
+  const session = await client.connect();
+  t.after(() => {
+    session.provider.destroy();
+    delete global.window;
+    delete global.location;
+  });
+  assert(changed);
+  assert.equal(session.user, sender.address);
+  assert(Number(await client.balance(session)) > 0);
+  const dashboard = await client.inbox(session);
+  assert.equal(dashboard.items.length, 2);
+  assert.deepEqual(dashboard.items[0].shared, list);
+  assert.equal(dashboard.items[0].openedAt, Number(await vault.openedBy(id, sender.address)));
+  assert.deepEqual(await client.receive(session, dashboard.items[0], () => {}), note);
+  const txSession = { ...session, vault, signer: sender };
+  const receipt = await client.send(txSession, note, sender.address, deadline + 600, () => {}, list);
+  assert(shared.isId(receipt.hash));
+  assert.deepEqual([...(await vault.readers(receipt.id))], list);
+  await client.requestReminder(txSession, receipt.id, deadline + 600, mail);
 });

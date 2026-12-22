@@ -37,7 +37,7 @@ const styles = fs
     return 'url(data:' + mime + ';base64,' + fs.readFileSync('public/' + name).toString('base64') + ')';
   });
 const policy =
-  "default-src 'none'; base-uri 'none'; form-action 'none'; img-src data: blob:; font-src data:; style-src " +
+  "default-src 'none'; base-uri 'none'; form-action 'none'; img-src data: blob:; media-src blob:; font-src data:; style-src " +
   digest(styles) +
   '; script-src ' +
   digest(code) +

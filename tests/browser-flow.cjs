@@ -181,13 +181,86 @@ async function exercise(browser, url, local) {
       ),
     });
     await page.locator('img.preview').waitFor();
+    const fileInput = page.locator('input[type=file]');
+    await fileInput.setInputFiles({
+      name: 'wrong.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('<html>invalid</html>'),
+    });
+    await page.locator('dialog').getByRole('alert').waitFor();
+    assert.equal(await page.locator('.attachment').count(), 1);
+    const video = await page.evaluate(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 64;
+      canvas.height = 64;
+      const stream = canvas.captureStream(10);
+      const rec = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8' });
+      const chunks = [];
+      const done = new Promise((resolve) => {
+        rec.ondataavailable = (e) => chunks.push(e.data);
+        rec.onstop = async () =>
+          resolve(Array.from(new Uint8Array(await new Blob(chunks).arrayBuffer())));
+      });
+      rec.start();
+      for (const color of ['teal', 'orange', 'teal']) {
+        const pen = canvas.getContext('2d');
+        pen.fillStyle = color;
+        pen.fillRect(0, 0, 64, 64);
+        await new Promise((resolve) => setTimeout(resolve, 130));
+      }
+      rec.stop();
+      stream.getTracks().forEach((t) => t.stop());
+      return done;
+    });
+    const pdf = Buffer.alloc(520000, 32);
+    pdf.write('%PDF-1.4\n% Test document\n');
+    pdf.write('%%EOF', pdf.length - 5);
+    const wav = Buffer.alloc(8044, 128);
+    wav.write('RIFF');
+    wav.writeUInt32LE(wav.length - 8, 4);
+    wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(8000, 24);
+    wav.writeUInt32LE(8000, 28);
+    wav.writeUInt16LE(1, 32);
+    wav.writeUInt16LE(8, 34);
+    wav.write('data', 36);
+    wav.writeUInt32LE(8000, 40);
+    await fileInput.setInputFiles([
+      { name: 'memo.pdf', mimeType: 'application/pdf', buffer: pdf },
+      { name: 'sound.wav', mimeType: 'audio/wav', buffer: wav },
+      { name: 'clip.webm', mimeType: 'video/webm', buffer: Buffer.from(video) },
+    ]);
+    await page.locator('.attachment').nth(3).waitFor();
+    assert.equal(await page.locator('.attachment').count(), 4);
     await click('다음');
     await click('다른 지갑');
     await page.getByPlaceholder('0x…').fill('invalid');
     await click('다음');
     await page.locator('dialog').getByRole('alert').waitFor();
     await click('나에게 보내기');
+    await click('함께 열기');
+    const input = page.locator('#guest');
+    const address = '0x' + '0'.repeat(38);
+    for (const suffix of ['69', '70']) {
+      await input.fill(address + suffix);
+      await click('추가');
+    }
+    await input.fill(address + '69');
+    await click('추가');
+    await page.locator('dialog').getByRole('alert').waitFor();
+    assert.equal(await page.locator('.reader').count(), 3);
+    await input.fill('');
+    await click('공유 2 삭제');
+    await input.fill(address + '71');
+    await click('추가');
+    await shot('shared');
+    assert(await page.locator('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth));
     await click('다음');
+    await click('1시간 뒤');
+    await click('5분 뒤');
     await click('30초 뒤');
     await click('다음');
     await page.locator('input[type=password]').first().fill(pass);
@@ -202,6 +275,30 @@ async function exercise(browser, url, local) {
       [title, pass, '평문 확인', 'data:image', '"key"'],
     );
     assert(safe);
+    const stored = async () =>
+      page.evaluate(
+        () =>
+          new Promise((resolve, reject) => {
+            const req = indexedDB.open('chronovault-files-v2');
+            req.onerror = () => reject(req.error);
+            req.onsuccess = () => {
+              const db = req.result;
+              const read = db.transaction('ciphertext').objectStore('ciphertext').getAll();
+              read.onsuccess = () => {
+                db.close();
+                resolve(
+                  read.result.map((row) => [
+                    row.length,
+                    /memo\.pdf|sound\.wav|평문 확인|data:image|this is test data/.test(row),
+                  ]),
+                );
+              };
+              read.onerror = () => reject(read.error);
+            };
+          }),
+      );
+    const rows = await stored();
+    assert(rows.length === 1 && rows[0][0] > 500000 && !rows[0][1]);
     await page.reload();
     await card(4).waitFor();
     await card(0).click();
@@ -216,8 +313,53 @@ async function exercise(browser, url, local) {
     await click('캡슐 열기');
     await waitText(note);
     await waitText(title);
-    assert.equal(await page.locator('.letter b').count(), 0);
+    assert.equal(await page.locator('.letter .paper *').count(), 0);
     assert(await page.locator('.letter img').isVisible());
+    await page.locator('.letter video').scrollIntoViewIfNeeded();
+    await page.locator('.letter audio').scrollIntoViewIfNeeded();
+    await page.locator('.letter video,.letter audio').evaluateAll((els) =>
+      Promise.all(
+        els.map(async (el) => {
+          el.muted = true;
+          await el.play();
+          el.pause();
+        }),
+      ),
+    );
+    await page
+      .waitForFunction(
+        () =>
+          ['audio', 'video'].every((tag) => document.querySelector('.letter ' + tag)?.readyState >= 1),
+        undefined,
+        { timeout: 7000 },
+      )
+      .catch(async (e) => {
+        console.log(
+          await page
+            .locator('video,audio')
+            .evaluateAll((els) =>
+              els.map((el) => [
+                el.tagName,
+                el.readyState,
+                el.networkState,
+                el.error?.message,
+                el.currentSrc.slice(0, 12),
+              ]),
+            ),
+        );
+        await shot('media-fail');
+        throw e;
+      });
+    assert.equal(await page.locator('.letter .attachment').count(), 4);
+    const pending = page.waitForEvent('download');
+    await page.getByRole('link', { name: 'memo.pdf 저장' }).click();
+    const download = await pending;
+    assert.equal(download.suggestedFilename(), 'memo.pdf');
+    const parts = [];
+    for await (const part of await download.createReadStream()) parts.push(part);
+    assert.deepEqual(Buffer.concat(parts), pdf);
+    await shot('attachments');
+    assert(await page.locator('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth));
     await click('보관함으로');
     await viewport(1280, 800);
     await click('개봉 완료');
@@ -233,6 +375,7 @@ async function exercise(browser, url, local) {
     await click('초기화');
     await waitText('체험 기록을 초기화했어요.');
     assert.equal(await page.locator('.card').count(), 4);
+    assert.deepEqual(await stored(), []);
     console.log('flows passed');
   } finally {
     await ctx.close();

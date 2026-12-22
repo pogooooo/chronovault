@@ -1,6 +1,6 @@
 {
   "name": "chronovault",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Time-locked letters · Sepolia testnet and isolated browser demo",
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1",
@@ -11,7 +11,8 @@
     "compile": "node tools/compile.cjs",
     "deploy:sepolia": "node tools/deploy.cjs",
     "typecheck": "tsc --noEmit",
-    "preview:offline": "node tools/preview.cjs"
+    "preview:offline": "node tools/preview.cjs",
+    "reminders": "node --env-file-if-exists=.env.local --import tsx tools/reminders.ts"
   },
   "keywords": [],
   "author": "",

@@ -116,4 +116,41 @@ test('Lit Action with mock transport and mock key service, real EVM reads/signat
     ),
   );
 });
+test('shared lists reject empty, duplicate, self, zero and oversized recipients', async () => {
+  const create = (list) =>
+    vault.createSharedCapsule.staticCall(ethers.id('group'), list, at + 600, digest, cid);
+  for (const list of [
+    [],
+    [recipient.address, recipient.address],
+    [author.address],
+    [ethers.ZeroAddress],
+    Array(11).fill(other.address),
+  ]) {
+    await assert.rejects(create(list));
+  }
+});
+test('author and guests are indexed once and must open independently', async () => {
+  const list = [recipient.address, other.address],
+    deadline = at + 600;
+  const result = await (
+    await vault.createSharedCapsule(ethers.id('group'), list, deadline, digest, cid)
+  ).wait();
+  const group = result.logs[0].args.id;
+  assert.deepEqual([...(await vault.readers(group))], list);
+  assert.equal(await vault.count(author.address), 3n);
+  assert.equal(await vault.count(recipient.address), 2n);
+  assert.equal(await vault.count(other.address), 1n);
+  assert.equal(await vault.canUnlock(group, author.address), false);
+  await rpc('evm_setNextBlockTimestamp', [deadline]);
+  await rpc('evm_mine');
+  assert.equal(await vault.canUnlock(group, ethers.Wallet.createRandom().address), false);
+  for (const who of [author, recipient, other]) {
+    assert(await vault.canUnlock(group, who.address));
+    assert.equal(await vault.openedBy(group, who.address), 0n);
+    await (await vault.connect(who).revealCapsule(group)).wait();
+    assert((await vault.openedBy(group, who.address)) > 0n);
+    await assert.rejects(vault.connect(who).revealCapsule.staticCall(group));
+  }
+  assert.equal((await vault.capsules(group)).openedAt, await vault.openedBy(group, author.address));
+});
 test.after(() => provider.destroy());
